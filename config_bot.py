@@ -11,16 +11,16 @@ from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
+from tracking import config_without_targets, target_key, targets_from_config
+
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get("CONFIG_PATH", ROOT / "config.json"))
 STATE_PATH = Path(os.environ.get("STATE_PATH", ROOT / "state.json"))
 USAGE = (
     "Send:\n"
-    "/track Movie Name | YYYYMMDD | VENUE_CODE | Venue name | BookMyShow URL\n\n"
-    "Example:\n"
-    "/track The Odyssey (IMAX 2D) | 20260722 | INPR | INOX: LUXE Phoenix "
-    "Market City | https://in.bookmyshow.com/movies/chennai/the-odyssey/"
-    "buytickets/ET00480917/20260722"
+    "/track Movie | YYYYMMDD | VENUE_CODE[,CODE2] | Venue name(s) | BookMyShow URL\n"
+    "/list\n"
+    "/untrack NUMBER"
 )
 
 
@@ -35,7 +35,7 @@ def parse_track_command(text):
     if len(fields) != 5:
         raise ValueError("Expected five fields.")
 
-    movie, requested_date, venue_code, venue_label, movie_url = fields
+    movie, requested_date, venue_codes_text, venue_label, movie_url = fields
     if not movie or len(movie) > 120:
         raise ValueError("Movie name must be between 1 and 120 characters.")
     if not re.fullmatch(r"\d{8}", requested_date):
@@ -44,8 +44,13 @@ def parse_track_command(text):
         datetime.strptime(requested_date, "%Y%m%d")
     except ValueError as exc:
         raise ValueError("Date must be a valid calendar date.") from exc
-    if not re.fullmatch(r"[A-Za-z0-9]{2,12}", venue_code):
-        raise ValueError("Venue code must be 2-12 letters or digits.")
+    venue_codes = [code.strip().upper() for code in venue_codes_text.split(",")]
+    if not venue_codes or any(
+        not re.fullmatch(r"[A-Za-z0-9]{2,12}", code) for code in venue_codes
+    ):
+        raise ValueError("Venue codes must be 2-12 letters or digits.")
+    if len(set(venue_codes)) != len(venue_codes):
+        raise ValueError("Venue codes must be unique.")
     if not venue_label or len(venue_label) > 180:
         raise ValueError("Venue name must be between 1 and 180 characters.")
 
@@ -74,14 +79,55 @@ def parse_track_command(text):
     url_template = urlunsplit(
         (parsed_url.scheme, parsed_url.netloc, template_path, "", "")
     )
-    return {
+    target = {
         "detector": "venue_date",
         "movie": movie,
         "requested_date": requested_date,
-        "venue_code": venue_code.upper(),
         "venue_label": venue_label,
         "url_template": url_template,
     }
+    if len(venue_codes) == 1:
+        target["venue_code"] = venue_codes[0]
+    else:
+        target["venue_codes"] = venue_codes
+    return target
+
+
+def migrate_legacy_state(config, targets, state):
+    if "targets" in config or not targets:
+        return
+
+    target_states = state.setdefault("target_states", {})
+    if not isinstance(target_states, dict):
+        raise ValueError("'target_states' in state.json must be an object.")
+    key = target_key(targets[0])
+    if key not in target_states:
+        target_state = {"available": state.get("available", False)}
+        if "checked_at" in state:
+            target_state["checked_at"] = state["checked_at"]
+        target_states[key] = target_state
+    state.pop("available", None)
+    state.pop("checked_at", None)
+
+
+def save_targets(config, targets):
+    updated = config_without_targets(config)
+    updated["targets"] = targets
+    write_json(CONFIG_PATH, updated)
+
+
+def format_targets(targets):
+    if not targets:
+        return "No movies are currently being tracked."
+
+    lines = ["Currently tracking:"]
+    for index, target in enumerate(targets, start=1):
+        date = target.get("requested_date", "any date")
+        venue = target.get("venue_label") or target.get("venue_code") or ", ".join(
+            target.get("venue_codes", [])
+        )
+        lines.append(f"{index}. {target.get('movie', 'Movie')} - {date} - {venue}")
+    return "\n".join(lines)
 
 
 def telegram_call(token, method, *, params=None, payload=None):
@@ -114,7 +160,7 @@ def write_json(path, data):
 
 
 def process_updates(token, authorized_chat_id):
-    state = read_json(STATE_PATH, {"available": False})
+    state = read_json(STATE_PATH, {}) or {}
     last_update_id = state.get("telegram_update_offset")
     params = {"allowed_updates": json.dumps(["message"])}
     if last_update_id is not None:
@@ -131,23 +177,72 @@ def process_updates(token, authorized_chat_id):
         if not text.startswith("/"):
             continue
 
+        command, _, arguments = text.strip().partition(" ")
+        command = command.split("@", 1)[0].lower()
         reply = USAGE
-        if text.split(maxsplit=1)[0].split("@", 1)[0].lower() == "/track":
+        if command == "/track":
             try:
-                new_config = parse_track_command(text)
+                new_target = parse_track_command(text)
             except ValueError as exc:
-                reply = f"Couldn't update the target: {exc}\n\n{USAGE}"
+                reply = f"Couldn't add the target: {exc}\n\n{USAGE}"
             else:
                 config = read_json(CONFIG_PATH, {})
-                config.update(new_config)
-                write_json(CONFIG_PATH, config)
+                targets = targets_from_config(config)
+                migrate_legacy_state(config, targets, state)
+                key = target_key(new_target)
+                existing_index = next(
+                    (
+                        index
+                        for index, target in enumerate(targets)
+                        if target_key(target) == key
+                    ),
+                    None,
+                )
+                if existing_index is None:
+                    targets.append(new_target)
+                    action = "Added"
+                    target_number = len(targets)
+                else:
+                    targets[existing_index] = new_target
+                    action = "Updated"
+                    target_number = existing_index + 1
 
-                state["available"] = False
+                save_targets(config, targets)
+                target_states = state.setdefault("target_states", {})
+                if not isinstance(target_states, dict):
+                    raise ValueError("'target_states' in state.json must be an object.")
+                if existing_index is None:
+                    target_states[key] = {"available": False}
+                else:
+                    target_states.setdefault(key, {"available": False})
+                state.pop("available", None)
                 state.pop("checked_at", None)
                 reply = (
-                    f"Tracking updated:\n{new_config['movie']}\n"
-                    f"{new_config['venue_label']} - {new_config['requested_date']}"
+                    f"{action} tracking #{target_number}:\n"
+                    f"{new_target['movie']} - {new_target['requested_date']}\n"
+                    f"{new_target['venue_label']}"
                 )
+        elif command == "/list":
+            config = read_json(CONFIG_PATH, {})
+            reply = format_targets(targets_from_config(config))
+        elif command == "/untrack":
+            config = read_json(CONFIG_PATH, {})
+            targets = targets_from_config(config)
+            migrate_legacy_state(config, targets, state)
+            try:
+                target_number = int(arguments.strip())
+                if target_number < 1 or target_number > len(targets):
+                    raise ValueError
+            except ValueError:
+                reply = f"Use /untrack NUMBER from /list.\n\n{format_targets(targets)}"
+            else:
+                removed = targets.pop(target_number - 1)
+                target_states = state.setdefault("target_states", {})
+                if not isinstance(target_states, dict):
+                    raise ValueError("'target_states' in state.json must be an object.")
+                target_states.pop(target_key(removed), None)
+                save_targets(config, targets)
+                reply = f"Stopped tracking {removed.get('movie', 'Movie')}."
 
         telegram_call(
             token,

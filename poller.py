@@ -25,6 +25,8 @@ from pathlib import Path
 
 import requests
 
+from tracking import target_key, targets_from_config
+
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get("CONFIG_PATH", ROOT / "config.json"))
 STATE_PATH = Path(os.environ.get("STATE_PATH", ROOT / "state.json"))
@@ -65,40 +67,76 @@ def save_json(path, data):
 
 def load_config():
     cfg = load_json(CONFIG_PATH, default={}) or {}
+    if not isinstance(cfg, dict):
+        sys.exit("config.json must contain a JSON object")
+    has_target_list = "targets" in cfg
+    targets = targets_from_config(cfg)
 
     # Environment variables override the file (used by GitHub Actions secrets).
-    env_map = {
+    target_env_map = {
         "TARGET_URL": "target_url",
         "THEATRE": "theatre",
         "MOVIE": "movie",
         "REQUESTED_DATE": "requested_date",
+    }
+    credentials_env_map = {
         "TELEGRAM_BOT_TOKEN": "telegram_bot_token",
         "TELEGRAM_CHAT_ID": "telegram_chat_id",
     }
-    for env_key, cfg_key in env_map.items():
+    for env_key, cfg_key in credentials_env_map.items():
         if os.environ.get(env_key):
             cfg[cfg_key] = os.environ[env_key]
 
     if os.environ.get("HEADERS_JSON"):
         cfg["headers"] = json.loads(os.environ["HEADERS_JSON"])
 
-    # The BMS date is embedded in the URL, so build the URL from the template
-    # and the (possibly overridden) requested_date. Set REQUESTED_DATE=20260717
-    # to point everything at the 17th for a live end-to-end test.
-    if cfg.get("url_template") and cfg.get("requested_date"):
-        cfg["target_url"] = cfg["url_template"].format(date=cfg["requested_date"])
+    target_overrides = {
+        key: os.environ[env_key]
+        for env_key, key in target_env_map.items()
+        if os.environ.get(env_key)
+    }
+    if has_target_list and target_overrides:
+        if len(targets) != 1:
+            sys.exit("Target environment overrides require exactly one configured target.")
+        targets[0].update(target_overrides)
+    elif not has_target_list:
+        cfg.update(target_overrides)
+        targets = targets_from_config(cfg)
 
-    required = ["target_url", "telegram_bot_token", "telegram_chat_id"]
-    detector = cfg.get("detector")
-    if detector in ("bms_date", "venue_date"):
-        required.append("requested_date")
-    elif detector != "venue_date":
-        required.append("theatre")
-    if detector == "venue_date" and not (cfg.get("venue_code") or cfg.get("venue_codes")):
-        sys.exit("venue_date detector needs 'venue_code' or 'venue_codes'")
-    missing = [k for k in required if not cfg.get(k)]
+    for target in targets:
+        headers = dict(cfg.get("headers", {}))
+        headers.update(target.get("headers", {}))
+        if headers:
+            target["headers"] = headers
+
+        if target.get("url_template") and target.get("requested_date"):
+            target["target_url"] = target["url_template"].format(
+                date=target["requested_date"]
+            )
+
+        required = ["target_url"]
+        detector = target.get("detector")
+        if detector in ("bms_date", "venue_date"):
+            required.append("requested_date")
+        elif detector != "venue_date":
+            required.append("theatre")
+        if detector == "venue_date" and not (
+            target.get("venue_code") or target.get("venue_codes")
+        ):
+            sys.exit("venue_date detector needs 'venue_code' or 'venue_codes'")
+        missing_target = [key for key in required if not target.get(key)]
+        if missing_target:
+            sys.exit(
+                f"Missing required target config: {', '.join(missing_target)}"
+            )
+
+    missing = [
+        key for key in ("telegram_bot_token", "telegram_chat_id") if not cfg.get(key)
+    ]
     if missing:
         sys.exit(f"Missing required config: {', '.join(missing)}")
+    cfg["targets"] = targets
+    cfg["_legacy_single_target"] = not has_target_list
     return cfg
 
 
@@ -250,51 +288,78 @@ def is_available_generic(page_text, cfg):
     return has_open and not only_closed
 
 
-def main():
-    cfg = load_config()
-    state = load_json(STATE_PATH, default={"available": False}) or {"available": False}
-
-    target_desc = cfg.get("theatre") or cfg.get("requested_date", "target")
-    label = f"{cfg.get('movie', 'movie')} @ {target_desc}"
+def poll_target(target, cfg, state):
+    target_cfg = {**cfg, **target}
+    key = target_key(target)
+    previous = state["target_states"].get(key, {"available": False})
+    target_desc = target.get("venue_label") or target.get("theatre") or target.get(
+        "requested_date", "target"
+    )
+    label = f"{target.get('movie', 'movie')} @ {target_desc}"
 
     try:
-        page = fetch(cfg)
+        page = fetch(target_cfg)
     except requests.RequestException as exc:
-        # Transient network/blocking errors shouldn't crash the workflow.
         print(f"[{label}] fetch failed: {exc}")
-        return 0
+        return
 
-    available = is_available(page, cfg)
-    print(f"[{label}] available={available} (was {state.get('available')})")
+    available = is_available(page, target_cfg)
+    print(f"[{label}] available={available} (was {previous.get('available')})")
 
-    if available and not state.get("available"):
-        if cfg.get("detector") in ("bms_date", "venue_date"):
-            rd = cfg["requested_date"]
+    if available and not previous.get("available"):
+        if target_cfg.get("detector") in ("bms_date", "venue_date"):
+            rd = target_cfg["requested_date"]
             pretty = f"{rd[6:8]}-{rd[4:6]}-{rd[0:4]}"
-            venue = cfg.get("venue_label") or cfg.get("venue_code") or ""
+            venue = (
+                target_cfg.get("venue_label")
+                or target_cfg.get("venue_code")
+                or ", ".join(target_cfg.get("venue_codes", []))
+            )
             venue_line = f"Theatre: {venue}\n" if venue else ""
             msg = (
                 f"🎬 Booking just OPENED!\n\n"
-                f"{cfg.get('movie', 'Movie')}\n"
+                f"{target_cfg.get('movie', 'Movie')}\n"
                 f"{venue_line}"
                 f"Date: {pretty}\n\n"
-                f"Book here: {cfg['target_url']}"
+                f"Book here: {target_cfg['target_url']}"
             )
         else:
             msg = (
                 f"🎬 Booking is OPEN!\n\n"
-                f"{cfg.get('movie', 'Movie')}\n"
-                f"Theatre: {cfg['theatre']}\n\n"
-                f"Book here: {cfg['target_url']}"
+                f"{target_cfg.get('movie', 'Movie')}\n"
+                f"Theatre: {target_cfg['theatre']}\n\n"
+                f"Book here: {target_cfg['target_url']}"
             )
         send_telegram(cfg["telegram_bot_token"], cfg["telegram_chat_id"], msg)
         print(f"[{label}] notification sent")
 
-    # Persist current state so we don't re-alert every run.
-    if available != state.get("available"):
-        state["available"] = available
-        state["checked_at"] = int(time.time())
+    if available != previous.get("available"):
+        state["target_states"][key] = {
+            "available": available,
+            "checked_at": int(time.time()),
+        }
         save_json(STATE_PATH, state)
+
+
+def main():
+    cfg = load_config()
+    state = load_json(STATE_PATH, default={}) or {}
+    if not isinstance(state, dict):
+        sys.exit("state.json must contain a JSON object")
+    target_states = state.setdefault("target_states", {})
+    if not isinstance(target_states, dict):
+        sys.exit("'target_states' in state.json must be an object")
+
+    if cfg["_legacy_single_target"] and cfg["targets"] and "available" in state:
+        key = target_key(cfg["targets"][0])
+        target_state = {"available": state.pop("available")}
+        if "checked_at" in state:
+            target_state["checked_at"] = state.pop("checked_at")
+        target_states.setdefault(key, target_state)
+        save_json(STATE_PATH, state)
+
+    for target in cfg["targets"]:
+        poll_target(target, cfg, state)
 
     return 0
 

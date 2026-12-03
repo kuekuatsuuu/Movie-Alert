@@ -38,26 +38,31 @@ Sign up at **scraperapi.com** (free tier) and copy your API key.
 ## 4. Configure `config.json`
 
 Pick a `detector`. The page URL is built from `url_template` + `requested_date`.
-After editing, reset `state.json` to `{"available": false}`.
+The bot and poller support multiple independent movie/date targets, with state
+tracked separately for each target.
 
-You can also change the target from Telegram without editing or pushing files.
-Send the bot this command from the chat whose ID is in `TELEGRAM_CHAT_ID`:
+Send the bot a `/track` command from the chat whose ID is in
+`TELEGRAM_CHAT_ID`. Each command adds a target; it does not replace existing
+ones:
 
 ```text
-/track Movie Name | YYYYMMDD | VENUE_CODE | Venue name | BookMyShow movie URL
+/track Movie Name | YYYYMMDD | VENUE_CODE[,CODE2] | Venue name(s) | BookMyShow movie URL
 ```
 
 For example:
 
 ```text
 /track The Odyssey (IMAX 2D) | 20260722 | INPR | INOX: LUXE Phoenix Market City | https://in.bookmyshow.com/movies/chennai/the-odyssey/buytickets/ET00480917/20260722
+/track Dune: Part Three | 20261216 | PMNK | PMNK | https://in.bookmyshow.com/movies/kochi/dune-part-three/buytickets/ET00491771/20261216
 ```
 
+Use comma-separated venue codes to alert when any listed venue opens. Use
+`/list` to see targets and `/untrack NUMBER` to remove one by its list number.
 The workflow checks Telegram commands whenever it runs, updates `config.json`,
-resets the availability in `state.json`, and commits both files. With the
-10-minute schedule, a command is usually applied within about 10 minutes, but
-GitHub may delay scheduled runs. Only commands from the configured Telegram
-chat are accepted.
+tracks availability separately in `state.json`, and commits both files. With
+the 10-minute schedule, a command is usually applied within about 10 minutes,
+but GitHub may delay scheduled runs. Only commands from the configured
+Telegram chat are accepted.
 
 **`venue_date`** — a specific theatre opens for a specific date (most precise):
 ```json
@@ -110,7 +115,7 @@ theatre-specific is just the `detector` field.
 | File | Purpose |
 |------|---------|
 | `poller.py` | Fetch page, detect availability, send Telegram alert |
-| `config.json` | Your movie / date / theatre target |
+| `config.json` | Tracked movie / date / theatre targets |
 | `.github/workflows/booking-watch.yml` | Scheduled runner and manual workflow |
 | `requirements.txt` | Python deps (`requests`) |
 | `state.json` | Auto-managed; tracks last-seen availability |
