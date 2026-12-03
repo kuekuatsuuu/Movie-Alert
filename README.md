@@ -40,6 +40,24 @@ Sign up at **scraperapi.com** (free tier) and copy your API key.
 Pick a `detector`. The page URL is built from `url_template` + `requested_date`.
 After editing, reset `state.json` to `{"available": false}`.
 
+You can also change the target from Telegram without editing or pushing files.
+Send the bot this command from the chat whose ID is in `TELEGRAM_CHAT_ID`:
+
+```text
+/track Movie Name | YYYYMMDD | VENUE_CODE | Venue name | BookMyShow movie URL
+```
+
+For example:
+
+```text
+/track The Odyssey (IMAX 2D) | 20260722 | INPR | INOX: LUXE Phoenix Market City | https://in.bookmyshow.com/movies/chennai/the-odyssey/buytickets/ET00480917/20260722
+```
+
+The workflow checks Telegram commands whenever it runs, updates `config.json`,
+resets the availability in `state.json`, and commits both files. With the
+10-minute cron trigger, a command may take up to about 10 minutes to be applied.
+Only commands from the configured Telegram chat are accepted.
+
 **`venue_date`** — a specific theatre opens for a specific date (most precise):
 ```json
 {
