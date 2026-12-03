@@ -50,7 +50,21 @@ jobs:
             git config user.email "actions@users.noreply.github.com"
             git add config.json state.json
             git commit -m "chore: update booking-watch config and state [skip ci]"
-            git push
+            for attempt in 1 2 3; do
+              git fetch origin main
+              if ! git rebase origin/main; then
+                git rebase --abort
+                echo "::error::Could not rebase config/state changes onto main."
+                exit 1
+              fi
+              if git push origin HEAD:main; then
+                exit 0
+              fi
+              echo "Push attempt ${attempt} failed; retrying."
+              sleep "${attempt}"
+            done
+            echo "::error::Could not push config/state changes after 3 attempts."
+            exit 1
           else
             echo "No config or state change."
           fi
