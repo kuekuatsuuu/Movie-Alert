@@ -1,5 +1,12 @@
 {
-  "available": true,
-  "telegram_update_offset": 951836748,
-  "checked_at": 1796282921
+  "telegram_update_offset": 951836750,
+  "target_states": {
+    "36f77734688ee809": {
+      "available": true,
+      "checked_at": 1796282921
+    },
+    "4e8c9f8efdd093d9": {
+      "available": false
+    }
+  }
 }

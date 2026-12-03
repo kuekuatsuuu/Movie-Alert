@@ -1,9 +1,24 @@
 {
-  "detector": "venue_date",
-  "movie": "Dune: Part Three",
-  "requested_date": "20261216",
-  "venue_code": "PMNK",
-  "venue_label": "PMNK",
-  "url_template": "https://in.bookmyshow.com/movies/kochi/dune-part-three/buytickets/ET00491771/{date}",
-  "min_references": 10
+  "targets": [
+    {
+      "detector": "venue_date",
+      "movie": "Dune: Part Three",
+      "requested_date": "20261216",
+      "venue_code": "PMNK",
+      "venue_label": "PMNK",
+      "url_template": "https://in.bookmyshow.com/movies/kochi/dune-part-three/buytickets/ET00491771/{date}",
+      "min_references": 10
+    },
+    {
+      "detector": "venue_date",
+      "movie": "Avengers: Doomsday",
+      "requested_date": "20261217",
+      "venue_label": "PVMF, PMNK",
+      "url_template": "https://in.bookmyshow.com/movies/kochi/avengers-doomsday/buytickets/ET00526320/{date}",
+      "venue_codes": [
+        "PVMF",
+        "PMNK"
+      ]
+    }
+  ]
 }
