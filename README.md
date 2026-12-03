@@ -2,15 +2,15 @@
 
 Get a **Telegram** ping the moment a specific **movie + theatre + date** opens
 for booking on BookMyShow. Runs on **GitHub Actions**, triggered every ~10 min
-by **cron-job.org** — nothing to keep running on your own machine.
+by GitHub's built-in scheduler — nothing to keep running on your own machine.
 
 <img width="1220" height="1076" alt="Media" src="https://github.com/user-attachments/assets/3c6a8f8e-5458-42a5-a870-9001a9990de3" />
 
 
 ## How it works
 
-1. **cron-job.org** triggers the workflow every ~10 min (GitHub's own scheduler
-   is unreliable, so we trigger it externally).
+1. **GitHub Actions** runs the workflow about every 10 minutes. Scheduled runs
+   are best-effort and may be delayed during high load.
 2. `poller.py` fetches the BMS page through **ScraperAPI** (an India IP — BMS
    blocks foreign/datacenter IPs and returns 403 otherwise).
 3. It checks whether your target is open and, on the `False → True` flip, sends
@@ -55,8 +55,9 @@ For example:
 
 The workflow checks Telegram commands whenever it runs, updates `config.json`,
 resets the availability in `state.json`, and commits both files. With the
-10-minute cron trigger, a command may take up to about 10 minutes to be applied.
-Only commands from the configured Telegram chat are accepted.
+10-minute schedule, a command is usually applied within about 10 minutes, but
+GitHub may delay scheduled runs. Only commands from the configured Telegram
+chat are accepted.
 
 **`venue_date`** — a specific theatre opens for a specific date (most precise):
 ```json
@@ -82,26 +83,13 @@ Use `"venue_codes": ["PVPZ","INPR"]` to fire when *any* of several theatres open
 read its cinema link `.../cinemas/<city>/<venue-slug>/buytickets/<CODE>/<date>` —
 the `<CODE>` (e.g. `PVPZ`, `INPR`) is the value.
 
-## 5. Schedule it with cron-job.org
+## 5. Enable scheduled runs
 
-**a. GitHub token** — *Settings → Developer settings → Personal access tokens →
-Fine-grained tokens → Generate*. Scope it to this repo, permission
-**Actions: Read and write**. Copy the token.
-
-**b. cron-job.org** — create a cronjob:
-
-| Field | Value |
-|---|---|
-| URL | `https://api.github.com/repos/<you>/<repo>/actions/workflows/booking-watch.yml/dispatches` |
-| Schedule | every 10 minutes |
-| Method | `POST` |
-| Header | `Accept: application/vnd.github+json` |
-| Header | `Authorization: Bearer <your-token>` |
-| Header | `X-GitHub-Api-Version: 2022-11-28` |
-| Body | `{"ref":"main"}` |
-
-Save, then **Run now**. GitHub returns `204`; a run appears under **Actions**.
-From then on it fires every 10 min. Keep the token only in cron-job.org.
+The workflow is already configured to run every ~10 minutes on the default
+branch. In the repository's **Actions** tab, enable workflows if prompted. You
+can also start a run manually by opening **booking-watch** and selecting **Run
+workflow**. GitHub's scheduler is best-effort, so runs can be late or skipped;
+no cron-job.org account or GitHub PAT is needed.
 
 ## Geo-block (why ScraperAPI)
 
@@ -113,9 +101,9 @@ India. It's IP/geo-based — headers alone won't get past it.
 ## Reuse it (fork)
 
 Fork the repo, **enable Actions** on the fork (off by default), add your own
-secrets, edit `config.json`, reset `state.json`, and set up your own cron-job.org
-trigger. Each fork is independent with its own Telegram chat. No branches needed —
-date-only vs theatre-specific is just the `detector` field.
+secrets, and edit `config.json` (or use the Telegram command). Each fork is
+independent with its own Telegram chat. No branches needed — date-only vs
+theatre-specific is just the `detector` field.
 
 ## Files
 
@@ -123,6 +111,6 @@ date-only vs theatre-specific is just the `detector` field.
 |------|---------|
 | `poller.py` | Fetch page, detect availability, send Telegram alert |
 | `config.json` | Your movie / date / theatre target |
-| `.github/workflows/booking-watch.yml` | The runner (dispatched by cron-job.org) |
+| `.github/workflows/booking-watch.yml` | Scheduled runner and manual workflow |
 | `requirements.txt` | Python deps (`requests`) |
 | `state.json` | Auto-managed; tracks last-seen availability |
